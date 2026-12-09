@@ -543,6 +543,7 @@ protected:
     void HandleVGetResult(TEvBlobStorage::TEvVGetResult::TPtr &ev, const TActorContext &ctx) {
         LastResponse.Message = TResponseData::MessageVGetResult;
         const NKikimrBlobStorage::TEvVGetResult &record = ev->Get()->Record;
+        LastResponse.VDiskId = VDiskIDFromVDiskID(record.GetVDiskID());
 
         VERBOSE_COUT("HandleVGetResult: " << StatusToString(record.GetStatus()));
 
@@ -3448,6 +3449,7 @@ private:
     const TString DropMaskContext;
     const TString Data;
     const TLogoBlobID BlobId;
+    ui32 PartsConfirmed;
 
     class TGetResultFilter final : public TDecorator {
         const ui32 DropMask;
@@ -3475,6 +3477,19 @@ private:
         }
     };
 
+    void RequestPart(const TActorContext& ctx, const TVDiskID vdiskId, ui32 partId) {
+        auto get = TEvBlobStorage::TEvVGet::CreateExtremeDataQuery(
+            vdiskId,
+            TInstant::Max(),
+            NKikimrBlobStorage::AsyncRead,
+            TEvBlobStorage::TEvVGet::EFlags::None,
+            {},
+            {TLogoBlobID(BlobId, partId)});
+        ctx.Schedule(
+            TDuration::MilliSeconds(50),
+            std::make_unique<IEventHandle>(BsInfo->GetActorId(TVDiskIdShort(vdiskId)), SelfId(), get.release()));
+    }
+
     void TestFSM(const TActorContext& ctx) override {
         static constexpr int getCount = 128;
 
@@ -3482,7 +3497,35 @@ private:
             TTestBlobStorageProxyForRequest::TestFSM(ctx);
             ctx.Send(Proxy, new TEvBlobStorage::TEvPut(BlobId, Data, TInstant::Max()));
         } else if (TestStep == 1) {
-            TEST_RESPONSE_C(MessagePutResult, OK, 0, "", DropMaskContext);
+            TEST_RESPONSE_3_C(MessagePutResult, OK, 0, DropMaskContext);
+            for (ui32 i = 0; i < BsInfo->Type.BlobSubgroupSize(); ++i) {
+                const auto vdiskId = BsInfo->GetVDiskInSubgroup(i, BlobId.Hash());
+                for (ui32 partId = 1; partId <= BsInfo->Type.TotalPartCount(); ++partId) {
+                    RequestPart(ctx, vdiskId, partId);
+                }
+            }
+        } else if (LastResponse.Message == TResponseData::MessageVGetResult) {
+            TEST_RESPONSE_3_C(MessageVGetResult, OK, 1, DropMaskContext);
+
+            const ui32 partId = LastResponse.ItemIds.front().PartId() - 1;
+            const ui32 partMask = 1 << partId;
+            // Skip if the part was already confirmed
+            if ((PartsConfirmed & partMask) != 0) {
+                return;
+            }
+
+            // The part has not been confirmed, rerequest it:
+            if (LastResponse.ItemStatus.front() != NKikimrProto::OK) {
+                RequestPart(ctx, LastResponse.VDiskId, partId);
+                return;
+            }
+
+            PartsConfirmed |= partMask;
+            // Check all parts were confirmed:
+            if (PartsConfirmed + 1 != 1u << BsInfo->Type.TotalPartCount()) {
+                return;
+            }
+
             for (int i = 0; i < getCount; ++i) {
                 auto get = std::make_unique<TEvBlobStorage::TEvGet>(
                     BlobId, 0, 0, TInstant::Max(), NKikimrBlobStorage::AsyncRead);
@@ -3503,9 +3546,9 @@ private:
                 ctx.Register(new TGetResultFilter(actor, Parameters.DropMask),
                              TMailboxType::HTSwap, 1);
             }
-        } else if (TestStep < getCount + 2) {
+        } else if (TestStep <= getCount + 2) {
             TEST_RESPONSE_C(MessageGetResult, OK, 1, Data, DropMaskContext);
-            if (TestStep == getCount + 1) {
+            if (TestStep == getCount + 2) {
                 Env->DoneEvent.Signal();
             }
         } else {
@@ -3523,6 +3566,7 @@ public:
         , DropMaskContext(TStringBuilder() << " (DropMask=" << Bin(Parameters.DropMask, HF_ADDX) << ')')
         , Data(NUnitTest::RandomString(4096, 0))
         , BlobId(1, 1, 1, 0, Data.size(), 0, 0, Parameters.CrcMode)
+        , PartsConfirmed(0)
     {}
 };
 
