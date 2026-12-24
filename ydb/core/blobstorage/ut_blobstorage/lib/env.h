@@ -954,13 +954,23 @@ config:
     }
 
     TActorId CreateQueueActor(const TVDiskID& vdiskId, NKikimrBlobStorage::EVDiskQueueId queueId, ui32 index, ui32 nodeId = 0) {
+        return CreateQueueActor(vdiskId,
+                                queueId,
+                                NBackpressure::TQueueClientId(NBackpressure::EQueueClientType::DSProxy, index),
+                                nodeId);
+    }
+
+    TActorId CreateQueueActor(const TVDiskID& vdiskId,
+                              NKikimrBlobStorage::EVDiskQueueId queueId,
+                              const NBackpressure::TQueueClientId& clientId,
+                              ui32 nodeId) {
         TBSProxyContextPtr bspctx = MakeIntrusive<TBSProxyContext>(MakeIntrusive<::NMonitoring::TDynamicCounters>());
         auto flowRecord = MakeIntrusive<NBackpressure::TFlowRecord>();
         auto groupInfo = GetGroupInfo(vdiskId.GroupID.GetRawId());
         std::unique_ptr<IActor> actor(CreateVDiskBackpressureClient(groupInfo, vdiskId, queueId,
-            MakeIntrusive<::NMonitoring::TDynamicCounters>(), bspctx,
-            NBackpressure::TQueueClientId(NBackpressure::EQueueClientType::DSProxy, index), TStringBuilder()
-            << "test# " << index, 0, false, TDuration::Seconds(60), flowRecord, NMonitoring::TCountableBase::EVisibility::Private));
+            MakeIntrusive<::NMonitoring::TDynamicCounters>(), bspctx, clientId, TStringBuilder()
+            << "test# " << clientId.GetIdentifier(), 0, false, TDuration::Seconds(60), flowRecord,
+            NMonitoring::TCountableBase::EVisibility::Private));
         const ui32 chosenNodeId = nodeId ? nodeId : Settings.ControllerNodeId;
         const TActorId edge = Runtime->AllocateEdgeActor(chosenNodeId, __FILE__, __LINE__);
         const TActorId actorId = Runtime->Register(actor.release(), edge, {}, {}, chosenNodeId);

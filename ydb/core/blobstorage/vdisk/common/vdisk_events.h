@@ -77,17 +77,28 @@ namespace NKikimr {
 
         // backpressure queue client identifier; ui32 means NodeId of DS Proxy actor, TVDiskID -- replication job identifier.
         class TQueueClientId {
+            struct TFlags {
+                ui32 LazyWindowNotify : 1;
+                [[maybe_unused]] ui32 _ : 31;
+            };
+
             EQueueClientType Type;
+            union {
+                TFlags Flags;
+                ui32 FlagsRaw;
+            };
             ui64 Identifier;
 
         public:
             TQueueClientId()
                 : Type(EQueueClientType::None)
+                , FlagsRaw(0)
                 , Identifier(0)
             {}
 
             TQueueClientId(EQueueClientType type, ui64 identifier)
                 : Type(type)
+                , FlagsRaw(0)
                 , Identifier(identifier)
             {}
 
@@ -127,6 +138,10 @@ namespace NKikimr {
                     default:
                         Y_ABORT("unexpected case");
                 }
+
+                if (msgQoS.HasClientFlags()) {
+                    FlagsRaw = msgQoS.GetClientFlags();
+                }
             }
 
             EQueueClientType GetType() const {
@@ -162,6 +177,15 @@ namespace NKikimr {
                         msgQoS->SetBalancingVDiskId(Identifier);
                         break;
                 }
+                msgQoS->SetClientFlags(FlagsRaw);
+            }
+
+            void SetLazyWindowNotify(bool value) {
+                Flags.LazyWindowNotify = value;
+            }
+
+            bool IsLazyWindowNotify() const {
+                return Flags.LazyWindowNotify;
             }
 
             bool IsRepl() const {
@@ -169,15 +193,17 @@ namespace NKikimr {
             }
 
             size_t Hash() const {
-                return MultiHash(Type, Identifier);
+                return MultiHash(Type, FlagsRaw, Identifier);
             }
 
-            bool operator ==(const TQueueClientId& other) const {
-                return Type == other.Type && Identifier == other.Identifier;
+            bool operator==(const TQueueClientId& other) const {
+                return Type == other.Type && FlagsRaw == other.FlagsRaw && Identifier == other.Identifier;
             }
 
             void Output(IOutputStream &str) const {
-                str << "{Type# " << EQueueClientType2String(Type) << " Identifier# " << Identifier << "}";
+                str << "{Type# " << EQueueClientType2String(Type)
+                    << " Identifier# " << Identifier
+                    << "FlagsRaw# " << FlagsRaw << "}";
             }
 
             TString ToString() const {

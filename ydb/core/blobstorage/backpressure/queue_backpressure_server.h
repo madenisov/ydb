@@ -33,6 +33,16 @@ namespace NKikimr {
         };
 
 
+        template <typename T>
+        inline bool IsLazyWindowNotify(const T&) {
+            return false;
+        }
+
+        template<>
+        inline bool IsLazyWindowNotify<TQueueClientId>(const TQueueClientId& id) {
+            return id.IsLazyWindowNotify();
+        }
+
         ////////////////////////////////////////////////////////////////////////////
         // TQueueBackpressure
         ////////////////////////////////////////////////////////////////////////////
@@ -259,6 +269,10 @@ namespace NKikimr {
                     return Cost;
                 }
 
+                inline bool IsLazyNotify() const {
+                    return IsLazyWindowNotify(ClientId);
+                }
+
                 TMessageId GetExpectedMsgId() const {
                     return ExpectedMsgId;
                 }
@@ -372,7 +386,7 @@ namespace NKikimr {
                         if (update->Notify) {
                             if (a->ActorId == actorId) {
                                 StatusCache.WindowUpdate(*update);
-                            } else {
+                            } else if (!a->IsLazyNotify()) {
                                 OtherWindowsStatusVecCache.emplace_back(*update);
                             }
                         }

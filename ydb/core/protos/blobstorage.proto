@@ -90,6 +90,7 @@ message TMsgQoS {
     optional TExecTimeStats ExecTimeStats = 12;
     optional NActorsProto.TActorId SenderActorId = 15;
     optional uint64 InternalMessageId = 16; // for in-process use
+    optional uint32 ClientFlags = 18 [default = 0];
 }
 
 // message VDisk sends to the client, when backpressure window changes
